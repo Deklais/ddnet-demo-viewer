@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>DDNet Demo Viewer</title>
+<meta name="description" content="Смотри демки DDNet прямо в браузере. Watch DDNet .demo files in your browser.">
+<meta name="theme-color" content="#17191d">
+<link rel="icon" href="data/favicon.png">
+<link rel="stylesheet" href="style.css">
+<script type="module" src="js/app.js"></script>
+</head>
+<body class="home">
+<canvas id="view"></canvas>
+<canvas id="names" aria-hidden="true"></canvas>
+
+<main id="home">
+  <h1 data-t="title"></h1>
+  <p id="lead" data-t="lead"></p>
+  <label class="pick" id="pick"><input type="file" id="file" accept=".demo"><span data-t="pick"></span></label>
+  <p id="status" role="status"></p>
+</main>
+<footer id="foot"><span data-t="local"></span> <a href="https://github.com/Deklais/ddnet-demo-viewer" data-t="source"></a></footer>
+
+<section id="player" hidden>
+  <div id="clock"></div>
+  <ol id="chat"></ol>
+  <div id="cast"></div>
+  <aside id="people" hidden><ul></ul></aside>
+  <div id="bar">
+    <div id="seek"><input type="range" id="time" min="0" step="1" value="0"><div id="marks"></div></div>
+    <div class="row">
+      <button id="play"></button>
+      <span id="pos"></span>
+      <span id="name"></span>
+      <button id="speed" class="text">1×</button>
+      <button id="ents"></button>
+      <button id="list"></button>
+      <button id="full"></button>
+      <button id="open"></button>
+    </div>
+  </div>
+</section>
+<div id="drop" data-t="drop"></div>
+</body>
+</html>
