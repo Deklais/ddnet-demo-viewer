@@ -11,7 +11,7 @@ const T = RU ? {
   title: 'Демки DDNet в браузере', lead: 'Перетащи сюда файл .demo или выбери его. Клиент не нужен.', pick: 'Выбрать демку',
   local: 'Файл не покидает твой компьютер.', source: 'Исходный код', drop: 'Отпусти, чтобы открыть', loading: 'Открываю демку…', downloading: 'Скачиваю демку…',
   play: 'Играть / пауза (пробел)', speed: 'Скорость (↑ ↓)', ents: 'Показать тайлы (E)', list: 'Игроки (P)', full: 'Во весь экран (F)', open: 'Открыть другую демку', seek: 'Перемотка',
-  auto: 'Как записано', free: 'Свободная камера',
+  back: 'Вернуться к игроку', auto: 'Как записано', free: 'Свободная камера',
   'e:not-demo': 'Это не демка DDNet. Нужен файл с расширением .demo.', 'e:version': 'Эта версия формата демок не поддерживается.',
   'e:sixup': 'Демки, записанные на серверах 0.7, пока не поддерживаются.', 'e:empty': 'В этой демке нет ни одного кадра. Возможно, запись оборвалась.',
   'e:webgl': 'Браузер не поддерживает WebGL 2. Обнови его или включи аппаратное ускорение.', 'e:fetch': 'Не удалось скачать демку по ссылке. Скачай файл и открой его здесь.',
@@ -20,12 +20,17 @@ const T = RU ? {
   title: 'DDNet demos in your browser', lead: 'Drop a .demo file here or choose one. No client needed.', pick: 'Choose a demo',
   local: 'The file never leaves your computer.', source: 'Source code', drop: 'Drop to open', loading: 'Opening the demo…', downloading: 'Downloading the demo…',
   play: 'Play / pause (Space)', speed: 'Speed (↑ ↓)', ents: 'Show entities (E)', list: 'Players (P)', full: 'Full screen (F)', open: 'Open another demo', seek: 'Seek',
-  auto: 'As recorded', free: 'Free camera',
+  back: 'Back to the player', auto: 'As recorded', free: 'Free camera',
   'e:not-demo': 'This is not a DDNet demo. Choose a file ending in .demo.', 'e:version': 'This demo format version is not supported.',
   'e:sixup': 'Demos recorded on 0.7 servers are not supported yet.', 'e:empty': 'This demo has no frames. The recording may have been cut off.',
   'e:webgl': 'Your browser does not support WebGL 2. Update it or turn on hardware acceleration.', 'e:fetch': 'Could not download the demo from the link. Save the file and open it here.',
   'e:any': 'Could not open the demo. The file may be damaged.', nomap: 'The map in this demo cannot be read, showing players only.',
 };
+const TOUCH = matchMedia('(pointer: coarse)').matches;
+if (TOUCH) {
+  T.lead = RU ? 'Выбери файл .demo, и он сразу начнёт играть.' : 'Choose a .demo file and it starts playing.';
+  T.local = RU ? 'Файл не покидает твой телефон.' : 'The file never leaves your phone.';
+}
 const $ = (id) => document.getElementById(id), body = document.body;
 document.documentElement.lang = RU ? 'ru' : 'en';
 for (const e of document.querySelectorAll('[data-t]')) e.textContent = T[e.dataset.t];
@@ -39,21 +44,39 @@ const ICON = {
 for (const k of ['ents', 'list', 'full', 'open']) $(k).innerHTML = ICON[k];
 for (const k of ['play', 'speed', 'ents', 'list', 'full', 'open']) { $(k).title = T[k]; $(k).setAttribute('aria-label', T[k]); }
 $('time').setAttribute('aria-label', T.seek);
+if (TOUCH) $('file').removeAttribute('accept'); // phone file pickers grey out extensions they do not know
+$('full').hidden = !document.documentElement.requestFullscreen; // iPhone
 
 const view = $('view'), names = $('names'), ctx = names.getContext('2d');
 const SPEEDS = [0.1, 0.25, 0.5, 1, 1.5, 2, 4, 8];
 let gl, skins, assets, ready, mapR = null, game = null, demo = null;
-let t = 0, playing = false, speed = 1, entities = false, last = 0, idx = -1, wake = 0, loading = 0;
+let t = 0, playing = false, speed = 1, entities = false, last = 0, idx = -1, wake = 0, loading = 0, lost = false, current = null, lock = null;
 const mouse = { x: 0, y: 0 };
 
 function status(text, bad) { $('status').textContent = text; $('status').className = bad ? 'bad' : ''; }
 
-function boot() {
-  try { gl = new GL(view); } catch { status(T['e:webgl'], true); $('pick').hidden = true; return; }
+function setup() {
+  gl = new GL(view);
   skins = new Skins(gl);
   ready = Promise.all([skins.init(), loadAssets(gl).then((a) => (assets = a))]);
   ready.catch(() => {});
-  view.addEventListener('webglcontextlost', () => location.reload());
+}
+
+function boot() {
+  try { setup(); } catch { status(T['e:webgl'], true); $('pick').hidden = true; return; }
+  // Phones drop the graphics context of background tabs: rebuild it and return to the same moment.
+  view.addEventListener('webglcontextlost', (e) => { e.preventDefault(); lost = true; });
+  view.addEventListener('webglcontextrestored', async () => {
+    const at = game && { t, playing, speed, entities, follow: game.follow, zoom: game.cam.zoom };
+    mapR = null; // its textures are already gone
+    try { setup(); } catch { location.reload(); return; }
+    lost = false;
+    if (!at) return;
+    await open(current.source, current.name);
+    if (!game) return;
+    seek(at.t); setSpeed(at.speed); setEntities(at.entities); setPlaying(at.playing);
+    game.follow = at.follow; game.cam.zoom = at.zoom;
+  });
   requestAnimationFrame(frame);
   const url = new URLSearchParams(location.search).get('url');
   if (url && /^https:\/\//i.test(url)) openUrl(url);
@@ -85,7 +108,7 @@ async function open(source, name) {
     if (d.map) try { map = await loadMap(d.map); mr = new MapRenderer(gl, map); await mr.init(assets.entities); } catch (e) { console.warn('map', e); mr?.dispose(); map = mr = null; }
     d.map = null;
     if (id !== loading) { mr?.dispose(); return; }
-    demo = d; mapR = mr;
+    demo = d; mapR = mr; current = { source, name };
     game = new Game(gl, assets, skins, demo, map);
     start(name);
   } catch (e) {
@@ -109,14 +132,24 @@ function start(name) {
 }
 
 /* ---------- controls ---------- */
+async function keepAwake() {
+  if (playing && !lock && document.visibilityState === 'visible') {
+    try { lock = await navigator.wakeLock?.request('screen'); lock?.addEventListener('release', () => { lock = null; }); } catch { lock = null; }
+  }
+  if (!playing) lock?.release();
+}
+document.addEventListener('visibilitychange', keepAwake);
 const stir = () => { wake = performance.now() + 2500; body.classList.remove('idle'); };
-function setPlaying(v) { if (v && t >= demo.last) seek(demo.first); playing = v; $('play').innerHTML = v ? ICON.pause : ICON.play; stir(); }
+function setPlaying(v) { if (v && t >= demo.last) seek(demo.first); playing = v; $('play').innerHTML = v ? ICON.pause : ICON.play; keepAwake(); stir(); }
 function setSpeed(v) { speed = v; $('speed').textContent = `${v}×`; }
 function stepSpeed(d) { setSpeed(SPEEDS[Math.min(SPEEDS.length - 1, Math.max(0, SPEEDS.indexOf(speed) + d))]); stir(); }
 function setEntities(v) { entities = v; $('ents').setAttribute('aria-pressed', v); }
 function seek(to) { t = Math.min(demo.last, Math.max(demo.first, to)); idx = -1; game.parts = []; stir(); }
 function people() { $('people').hidden = !$('people').hidden; $('list').setAttribute('aria-pressed', !$('people').hidden); peopleKey = null; stir(); }
-function fullscreen() { document.fullscreenElement ? document.exitFullscreen() : document.documentElement.requestFullscreen?.().catch(() => {}); }
+async function fullscreen() {
+  if (document.fullscreenElement) { document.exitFullscreen(); return; }
+  try { await document.documentElement.requestFullscreen(); if (TOUCH) await screen.orientation.lock('landscape'); } catch { /* not available here */ }
+}
 function zoom(f, z = game.cam.zoom * f) { game.cam.zoom = Math.min(8, Math.max(0.2, z)); }
 
 $('play').onclick = () => setPlaying(!playing);
@@ -124,6 +157,8 @@ $('speed').onclick = () => setSpeed(SPEEDS[(SPEEDS.indexOf(speed) + 1) % SPEEDS.
 $('ents').onclick = () => setEntities(!entities);
 $('list').onclick = people;
 $('full').onclick = fullscreen;
+$('back').textContent = T.back;
+$('back').onclick = () => { game.follow = null; peopleKey = null; };
 $('open').onclick = () => $('file').click();
 $('time').oninput = (e) => seek(demo.first + +e.target.value);
 $('file').onchange = (e) => { const f = e.target.files[0]; e.target.value = ''; if (f) open(f, f.name); };
@@ -145,8 +180,8 @@ addEventListener('keydown', (e) => {
 });
 
 const pointers = new Map();
-let moved = 0, pinch = 0;
-view.addEventListener('pointerdown', (e) => { pointers.set(e.pointerId, [e.clientX, e.clientY]); if (pointers.size === 1) moved = 0; pinch = 0; view.setPointerCapture(e.pointerId); });
+let moved = 0, pinch = 0, pinched = false, tapAt = 0, tapSide = 0;
+view.addEventListener('pointerdown', (e) => { pointers.set(e.pointerId, [e.clientX, e.clientY]); if (pointers.size === 1) { moved = 0; pinched = false; } else pinched = true; pinch = 0; view.setPointerCapture(e.pointerId); });
 view.addEventListener('pointermove', (e) => {
   const p = pointers.get(e.pointerId);
   if (!p || !game) return;
@@ -157,7 +192,7 @@ view.addEventListener('pointermove', (e) => {
     const [a, b] = [...pointers.values()], d = Math.hypot(a[0] - b[0], a[1] - b[1]);
     if (pinch) zoom(pinch / d);
     pinch = d;
-  } else if (moved > 6) {
+  } else if (!pinched && moved > (e.pointerType === 'mouse' ? 6 : 14)) {
     game.follow = -1; peopleKey = null;
     const k = game.cam.w / view.clientWidth;
     game.cam.x -= dx * k; game.cam.y -= dy * k;
@@ -165,13 +200,25 @@ view.addEventListener('pointermove', (e) => {
 });
 const release = (e) => {
   if (!pointers.delete(e.pointerId) || !game || e.type === 'pointercancel') return;
-  if (moved <= 6 && !pointers.size && !pinch) {
-    if (e.pointerType === 'mouse') { if (e.button === 0) setPlaying(!playing); } else body.classList.contains('idle') ? stir() : (wake = 0);
-  }
+  if (pointers.size || pinched) return;
+  if (e.pointerType === 'mouse') { if (moved <= 6 && e.button === 0) setPlaying(!playing); return; }
+  if (moved <= 14) tap(e);
 };
+/** Tap shows or hides the controls; double tap seeks at the sides and pauses in the middle. */
+function tap(e) {
+  const x = e.clientX / innerWidth, side = x < 1 / 3 ? -1 : x > 2 / 3 ? 1 : 0, now = performance.now();
+  if (now - tapAt < 320 && side === tapSide) {
+    if (side) { seek(t + side * 5 * TICKS); tapAt = now; } else { setPlaying(!playing); tapAt = 0; }
+    return;
+  }
+  tapAt = now; tapSide = side;
+  if (body.classList.contains('idle')) stir();
+  else if (!$('people').hidden) people();
+  else body.classList.add('idle');
+}
 view.addEventListener('pointerup', release);
 view.addEventListener('pointercancel', release);
-view.addEventListener('dblclick', fullscreen);
+view.addEventListener('dblclick', () => { if (!TOUCH) fullscreen(); });
 view.addEventListener('wheel', (e) => { if (game) { e.preventDefault(); zoom(Math.pow(1.0015, Math.max(-200, Math.min(200, e.deltaY)))); } }, { passive: false });
 addEventListener('pointermove', (e) => { mouse.x = e.clientX; mouse.y = e.clientY; if (e.pointerType === 'mouse' || e.target !== view) stir(); });
 
@@ -189,6 +236,7 @@ const text = (e, v) => { if (e.textContent !== v) e.textContent = v; };
 let chatKey = null, peopleKey = null;
 
 function hud() {
+  $('back').hidden = game.follow !== -1;
   const r = $('time'), at = Math.floor(t - demo.first);
   if (+r.value !== at) r.value = at;
   r.style.setProperty('--p', `${(at / Math.max(1, demo.last - demo.first)) * 100}%`);
@@ -232,7 +280,7 @@ function hud() {
 
 /* ---------- frame ---------- */
 function resize() {
-  const d = Math.min(2, devicePixelRatio || 1), w = Math.max(1, Math.round(innerWidth * d)), h = Math.max(1, Math.round(innerHeight * d));
+  const d = Math.min(2, devicePixelRatio || 1), w = Math.max(1, Math.round(view.clientWidth * d)), h = Math.max(1, Math.round(view.clientHeight * d));
   if (view.width !== w || view.height !== h) { view.width = names.width = w; view.height = names.height = h; }
   return w / h;
 }
@@ -256,6 +304,7 @@ function homeTee() {
 
 function frame(now) {
   requestAnimationFrame(frame);
+  if (lost) return;
   const dt = Math.min(0.1, (now - last) / 1000 || 0);
   last = now;
   const aspect = resize();
